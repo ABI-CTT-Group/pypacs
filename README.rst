@@ -43,7 +43,10 @@ Main functions
 Usage Examples
 ==============
 
-See the ``examples/`` folder for usage examples.
+See the ``examples/`` folder for usage examples. Each script takes the path of a PACS config file
+(copy ``resources/conf_template.json`` and fill it in), e.g.::
+
+    python examples/check_connectivity.py my_config.json
 
 Make sure the PACS system you want to interact with is running before running the examples.
 To start DCM4CHEE on bioeng100, see `Starting DCM4CHEE on bioeng100`_.

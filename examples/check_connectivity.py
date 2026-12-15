@@ -1,18 +1,43 @@
+"""
+Check that a PACS is reachable (DICOM C-ECHO).
+
+Connection settings are read from a JSON config file; see
+``resources/conf_template.json`` for a template.
+
+Usage:
+    python examples/check_connectivity.py path/to/config.json
+"""
+
+import argparse
 import json
+import sys
 
 import pypacs
 
-if __name__ == '__main__':
-    # TODO: provide the config file for the PACS you want to connect. see resources/conf_template.json for a config template
-    conf_path = "path_to_config_file"
 
-    with open(conf_path) as config_file:
-        cfg = json.load(config_file)
-    server_ip = cfg.get('server_ip')
-    server_port = cfg.get('server_port')
+def load_config(conf_path):
+    """Load PACS connection config from a JSON file."""
+    with open(conf_path) as f:
+        return json.load(f)
 
-    # check connectivity
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
+    parser.add_argument("config", help="path to the PACS config JSON file")
+    args = parser.parse_args(argv)
+
+    cfg = load_config(args.config)
+    server_ip = cfg["server_ip"]
+    server_port = cfg["server_port"]
+
+    print(f"Checking connectivity to {server_ip}:{server_port} …")
     status = pypacs.verify_connectivity(server_ip, server_port)
-    print("Connectivity status: ", status)
+    print(f"Connectivity status: {status}")
+    if status != "success":
+        sys.exit(1)
 
     print("DONE")
+
+
+if __name__ == "__main__":
+    main()
