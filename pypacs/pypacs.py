@@ -4,6 +4,52 @@ import pypx
 import json
 from collections import OrderedDict
 
+from pydicom.datadict import tag_for_keyword
+from pypx.find import Find
+
+
+# pypx's default query tags (pypx/find.py Find.query).
+STANDARD_TAGS = [
+    'AccessionNumber', 'PatientID', 'PatientName',
+    'PatientBirthDate', 'PatientAge', 'PatientSex',
+    'StudyDate', 'StudyDescription', 'StudyInstanceUID',
+    'Modality', 'ModalitiesInStudy', 'PerformedStationAETitle',
+    'NumberOfPatientRelatedInstances', 'NumberOfPatientRelatedStudies',
+    'NumberOfPatientRelatedSeries', 'NumberOfStudyRelatedInstances',
+    'NumberOfStudyRelatedSeries', 'NumberOfSeriesRelatedInstances',
+    'InstanceNumber', 'SeriesDate', 'SeriesDescription',
+    'SeriesInstanceUID', 'ProtocolName',
+    'AcquisitionProtocolDescription', 'AcquisitionProtocolName',
+]
+
+# Standard tags Orthanc does not index: asking for them at STUDY level makes
+# it read a file per study, which can take long enough for the association
+# to be aborted. They are queried at SERIES level instead.
+_UNINDEXED_STUDY_TAGS = {
+    'PatientAge', 'PerformedStationAETitle',
+    'AcquisitionProtocolName', 'AcquisitionProtocolDescription',
+}
+STUDY_LEVEL_TAGS = [t for t in STANDARD_TAGS if t not in _UNINDEXED_STUDY_TAGS]
+
+
+class _SeriesExtraTagsFind(Find):
+    """pypx Find whose STUDY-level query sends only STUDY_LEVEL_TAGS.
+
+    Extra tags (QueryReturnTags) and the unindexed standard tags are then
+    queried only in the per-study SERIES-level query. With StudyOnly there is
+    no SERIES pass, so the STUDY query is left as pypx builds it.
+    """
+
+    def query(self, opt={}):
+        if opt.get("QueryRetrieveLevel") != "STUDY" or self.arg.get("StudyOnly"):
+            return super().query(opt)
+        tags = self.arg.get("QueryReturnTags")
+        self.arg["QueryReturnTags"] = ",".join(STUDY_LEVEL_TAGS)
+        try:
+            return super().query(opt)
+        finally:
+            self.arg["QueryReturnTags"] = tags
+
 
 def verify_connectivity(server_ip, server_port):
     """
@@ -38,7 +84,11 @@ def get_metadata(server_ip, server_port, aec, query_settings):
     :type server_port: string
     :param aec: the called AE title
     :type aec: string
-    :param query_settings: query
+    :param query_settings: query. Any DICOM keyword is used as a filter and
+        returned (e.g. {'Manufacturer': 'SIEMENS'}); 'QueryReturnTags' (comma
+        separated) adds tags to return. Unless 'StudyOnly' is True, the
+        STUDY-level query sends only STUDY_LEVEL_TAGS; all other tags are
+        queried (and filtered) at SERIES level only.
     :type query_settings: dict
 
     :return: metadata
@@ -84,27 +134,28 @@ def get_metadata(server_ip, server_port, aec, query_settings):
         'colorize': 'dark'
     }
 
-    # If QueryReturnTags is specified, merge with the standard DICOM tags
-    # so that essential tags (e.g. StudyInstanceUID) are never dropped.
-    if query_settings.get('QueryReturnTags'):
-        standard_tags = [
-            'AccessionNumber', 'PatientID', 'PatientName',
-            'PatientBirthDate', 'PatientAge', 'PatientSex',
-            'StudyDate', 'StudyDescription', 'StudyInstanceUID',
-            'Modality', 'ModalitiesInStudy', 'PerformedStationAETitle',
-            'NumberOfPatientRelatedInstances', 'NumberOfPatientRelatedStudies',
-            'NumberOfPatientRelatedSeries', 'NumberOfStudyRelatedInstances',
-            'NumberOfStudyRelatedSeries', 'NumberOfSeriesRelatedInstances',
-            'InstanceNumber', 'SeriesDate', 'SeriesDescription',
-            'SeriesInstanceUID', 'ProtocolName',
-            'AcquisitionProtocolDescription', 'AcquisitionProtocolName',
-        ]
-        custom_tags = [t.strip() for t in query_settings['QueryReturnTags'].split(',')]
-        all_tags = standard_tags + [t for t in custom_tags if t not in standard_tags]
-        query_settings = {**query_settings, 'QueryReturnTags': ','.join(all_tags)}
+    # Extra tags: those listed in QueryReturnTags, plus any DICOM keyword used
+    # as a filter in query_settings (e.g. 'Manufacturer': 'SIEMENS'), so a
+    # filter tag does not have to be listed twice.
+    return_tags = [t.strip() for t in query_settings.get('QueryReturnTags', '').split(',')
+                   if t.strip()]
+    filter_tags = [k for k in query_settings
+                   if k != 'QueryRetrieveLevel' and tag_for_keyword(k) is not None]
+    extra_tags = [t for t in dict.fromkeys(return_tags + filter_tags)
+                  if t not in STANDARD_TAGS]
+
+    # Extra tags are merged with the standard tags so that essential tags
+    # (e.g. StudyInstanceUID) are never dropped. Unless StudyOnly is set, they
+    # are sent only in the SERIES-level query (see _SeriesExtraTagsFind).
+    if return_tags or extra_tags:
+        query_settings = {**query_settings,
+                          'QueryReturnTags': ','.join(STANDARD_TAGS + extra_tags)}
 
     opt = {**default_kwargs, **pacs_settings, **query_settings, **output_settings}
-    metadata = asyncio.run(pypx.find(opt))
+    metadata = asyncio.run(_SeriesExtraTagsFind(opt).run(opt))
+    # Tags the caller asked for; create_custom_report adds them to its
+    # default fields.
+    metadata['requested_tags'] = list(dict.fromkeys(return_tags + filter_tags))
 
     return metadata
 
@@ -232,6 +283,11 @@ def create_custom_report(metadata, fields=None, custom_fields=None):
     :type fields: dict
     :param custom_fields: a list of custom fields which do not provided by the metadata directly might need to be calculated or queried separately.
     :type custom_fields: list
+
+    With the default fields, the tags the query asked for (QueryReturnTags
+    and filter tags, recorded by get_metadata in metadata['requested_tags'])
+    are added to the series fields unless the report already includes them.
+
     :return:
     :rtype:
     """
@@ -245,6 +301,9 @@ def create_custom_report(metadata, fields=None, custom_fields=None):
             "series":
                 ["SeriesDate", "Modality", "SeriesDescription", "SeriesInstanceUID", "NumberOfSeriesRelatedInstances"]
         }
+        default_tags = [t for level in fields.values() for t in level]
+        fields["series"] += [t for t in metadata.get("requested_tags", [])
+                             if t not in default_tags]
 
     report = OrderedDict()
 
@@ -268,6 +327,17 @@ def create_custom_report(metadata, fields=None, custom_fields=None):
             # get study info
             if key in fields["study"]:
                 report[patient_id]["study"][study_id][key] = study[key]["value"]
+
+        # Extra tags are only queried at SERIES level, so patient/study fields
+        # missing from the study record are taken from its first series.
+        if study.get("series"):
+            first_series = study["series"][0]
+            for key in fields["patient"]:
+                if key not in study and key in first_series:
+                    report[patient_id][key] = first_series[key]["value"]
+            for key in fields["study"]:
+                if key not in study and key in first_series:
+                    report[patient_id]["study"][study_id][key] = first_series[key]["value"]
 
         if "series" in study:
             report[patient_id]["study"][study_id]["series"] = OrderedDict()

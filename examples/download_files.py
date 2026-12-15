@@ -1,52 +1,61 @@
 """
-Retrieve data from the pacs of your choose (sender) and send to another pacs (receiver).
+Retrieve DICOM series from a PACS (sender) and send them to a DICOM node (receiver).
 
-This script is an example of downloading the dicom images from the pacs on bioeng100 to the breast eResearch drive.
-The images will go to "<eResearch>/sandbox/dicom_node/"
+Connection settings are read from a JSON config file; see
+``resources/conf_template.json`` for a template. ``aet`` in the config is the
+receiver's AE title. Set the series to retrieve in QUERY_SETTINGS below.
 
-If you want to download the images to your local machine, see below:
-    1. Make sure both the sender and receiver nodes are running before sending files.
-       Below are the steps to set up a receiver node using storescp:
-        1. (optional) you need have dcmtk package installed:
-            - sudo apt-get update
-            - sudo apt-get install -y dcmtk
-        2. Create a folder as the dicom node
-        3. Open a terminal from the dicom node folder
-        4. Run:
-            - sudo storescp -v <portNumber> -tos 3 -dhl -ss dcm -tn
+Usage:
+    python examples/download_files.py path/to/config.json
 
-    2. The receiver node/pacs needs to be configured properly in the sender pacs on the AE management page/configuration file.
-       Below are the steps to add a receiver node to the DCM4CHEE PACS on bioeng100:
-        1. On the PACS GUI, click the 'AE Management' tab on the navigation bar
-        2. Click the 'new AET' bottom on the first right column
-        3. Enter "AE Title", "Hostname"(the ip address of the receiver node) & "Port"(the port number of the receiver node)
-        4. Click "echo" to check connectivity, then click "create".
+Before sending files:
+    1. Make sure both the sender and the receiver are running. To run a
+       receiver on your own machine with DCMTK's storescp:
+        a. Install DCMTK if needed:  sudo apt-get install -y dcmtk
+        b. Create a folder for the received files and open a terminal in it.
+        c. Run:  storescp -v <port> -tos 3 -dhl -ss dcm -tn
+    2. Register the receiver (AE title, hostname/IP and port) in the sender
+       PACS. In DCM4CHEE, for example: 'AE Management' tab → 'New AET', enter
+       the AE title, hostname and port, click 'Echo' to check connectivity,
+       then 'Create'.
 """
 
+import argparse
 import json
+import sys
 
 import pypacs
 
-if __name__ == '__main__':
-    # TODO: provide the config file for the PACS you want to connect. see resources/conf_template.json for a config template
-    conf_path = "path_to_config_file"
+# ── Series to retrieve: StudyInstanceUID and SeriesInstanceUID are required ──
+QUERY_SETTINGS = {
+    "StudyInstanceUID": "",
+    "SeriesInstanceUID": "",
+}
 
-    with open(conf_path) as config_file:
-        cfg = json.load(config_file)
-    server_ip = cfg.get('server_ip')
-    server_port = cfg.get('server_port')
-    aec = cfg.get('aec')
-    aet = cfg.get('aet')
 
-    # Currently, you have to provide StudyInstanceUID and SeriesInstanceUID.
-    # Future improvement: allow user to send data from patient, study, series or image levels.
-    # TODO. write your query here.
-    query_settings = {
-        'StudyInstanceUID': '',
-        'SeriesInstanceUID': ''
-    }
+def load_config(conf_path):
+    """Load PACS connection config from a JSON file."""
+    with open(conf_path) as f:
+        return json.load(f)
 
-    pypacs.move_files(server_ip=server_ip, server_port=server_port, aec=aec, aet=aet, query_settings=query_settings)
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
+    parser.add_argument("config", help="path to the PACS config JSON file")
+    args = parser.parse_args(argv)
+
+    cfg = load_config(args.config)
+
+    missing = [k for k in ("StudyInstanceUID", "SeriesInstanceUID") if not QUERY_SETTINGS.get(k)]
+    if missing:
+        print(f"ERROR: set {', '.join(missing)} in QUERY_SETTINGS before running.")
+        sys.exit(1)
+
+    pypacs.move_files(server_ip=cfg["server_ip"], server_port=cfg["server_port"],
+                      aec=cfg["aec"], aet=cfg.get("aet"), query_settings=QUERY_SETTINGS)
 
     print("DONE")
 
+
+if __name__ == "__main__":
+    main()
