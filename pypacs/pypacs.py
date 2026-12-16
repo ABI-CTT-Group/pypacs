@@ -8,7 +8,7 @@ from pydicom.datadict import tag_for_keyword
 from pypx.find import Find
 
 
-# pypx's default query tags (pypx/find.py Find.query).
+#: Tags every query returns: pypx's default query tags (pypx/find.py Find.query).
 STANDARD_TAGS = [
     'AccessionNumber', 'PatientID', 'PatientName',
     'PatientBirthDate', 'PatientAge', 'PatientSex',
@@ -29,6 +29,8 @@ _UNINDEXED_STUDY_TAGS = {
     'PatientAge', 'PerformedStationAETitle',
     'AcquisitionProtocolName', 'AcquisitionProtocolDescription',
 }
+#: Tags sent in the STUDY-level query: STANDARD_TAGS minus the tags Orthanc
+#: does not index. All other tags are queried at SERIES level only.
 STUDY_LEVEL_TAGS = [t for t in STANDARD_TAGS if t not in _UNINDEXED_STUDY_TAGS]
 
 
@@ -53,14 +55,17 @@ class _SeriesExtraTagsFind(Find):
 
 def verify_connectivity(server_ip, server_port):
     """
-    Verify connectivity of the target PACS server
+    Check that the PACS answers a DICOM C-ECHO (runs DCMTK's echoscu)
+
+    The echo uses pypx's default AE titles, not the caller's: a PACS that
+    rejects unknown AE titles may fail this check.
 
     :param server_ip: IP address of the target PACS
     :type server_ip: string
     :param server_port: port number of the target PACS
     :type server_port: string
 
-    :return: connectivity status
+    :return: connectivity status, "success" or "error"
     :rtype: string
     """
     pacs_settings = {
@@ -76,7 +81,7 @@ def verify_connectivity(server_ip, server_port):
 def get_metadata(server_ip, server_port, aec, query_settings):
 
     """
-    get metadata beased on query settings
+    Query the PACS for metadata (DICOM C-FIND, runs DCMTK's findscu)
 
     :param server_ip: IP address of the target PACS
     :type server_ip: string
@@ -84,14 +89,17 @@ def get_metadata(server_ip, server_port, aec, query_settings):
     :type server_port: string
     :param aec: the called AE title
     :type aec: string
-    :param query_settings: query. Any DICOM keyword is used as a filter and
-        returned (e.g. {'Manufacturer': 'SIEMENS'}); 'QueryReturnTags' (comma
-        separated) adds tags to return. Unless 'StudyOnly' is True, the
-        STUDY-level query sends only STUDY_LEVEL_TAGS; all other tags are
-        queried (and filtered) at SERIES level only.
+    :param query_settings: query. 'aet' is the calling AE title (required).
+        Any DICOM keyword is used as a filter and returned (e.g.
+        {'Manufacturer': 'SIEMENS'}); 'QueryReturnTags' (comma separated) adds
+        tags to return. Unless 'StudyOnly' is True, the STUDY-level query sends
+        only STUDY_LEVEL_TAGS; all other tags are queried (and filtered) at
+        SERIES level only.
     :type query_settings: dict
 
-    :return: metadata
+    :return: metadata: 'status' ("success" or "error"), 'data' (list of
+        studies, each with a 'series' list; each tag is a dict with a 'value')
+        and 'requested_tags' (the QueryReturnTags and filter tags)
     :rtype: dict
     """
     pacs_settings = {
@@ -162,15 +170,13 @@ def get_metadata(server_ip, server_port, aec, query_settings):
 
 def save_metadata(metadata, save_path):
     """
-    Write metadata to file
+    Write metadata (or a report) to a JSON file
 
-    :param metadata: metadata
+    :param metadata: metadata or report
     :type metadata: dict
-    :param save_path: path to the target file
+    :param save_path: path to the target file. Its parent folder is created if
+        it does not exist (one level only), so the path must include a folder.
     :type save_path: string
-
-    :return:
-    :rtype:
     """
     dir_path = os.path.dirname(save_path)
     if not os.path.exists(dir_path):
@@ -182,21 +188,22 @@ def save_metadata(metadata, save_path):
 
 def move_files(server_ip, server_port, aec, aet, query_settings):
     """
-    Download files
+    Retrieve a series (DICOM C-MOVE, runs DCMTK's movescu) to the receiver
+
+    The PACS sends the series to the AE title ``aet``: a receiver must be
+    listening under that AE title and be registered in the PACS.
 
     :param server_ip: IP address of the target PACS
     :type server_ip: string
     :param server_port: port number of the target PACS
     :type server_port: string
-    :param aec: the called AE title
+    :param aec: the called AE title (the PACS)
     :type aec: string
-    :param aet: the calling AE title
+    :param aet: the calling AE title, also the move destination (the receiver)
     :type aet: string
-    :param query_settings: query
+    :param query_settings: the series to retrieve: 'StudyInstanceUID' and
+        'SeriesInstanceUID' are both required
     :type query_settings: dict
-
-    :return:
-    :rtype:
     """
     pacs_settings = {
         'executable': '/usr/bin/movescu',
@@ -217,7 +224,7 @@ def get_total_num_of_slices(metadata):
 
     :param metadata: metadata
     :type metadata: dict
-    :return: number of files
+    :return: sum of NumberOfSeriesRelatedInstances over all series
     :rtype: int
     """
     num_of_slices = 0
@@ -231,15 +238,21 @@ def get_total_num_of_slices(metadata):
 
 def filter_by_extra_conditions(metadata, extra_query):
     """
-    Filter the query results by extra conditions
+    Filter metadata by extra conditions, after the query
 
-    :param metadata: metadata/query result
+    Series that fail a condition are removed, then studies left with no
+    series. Only the tag NumberOfSeriesRelatedInstances is supported; other
+    tags are ignored.
+
+    :param metadata: metadata
     :type metadata: dict
-    :param extra_query: filter
-    :type extra_query: dict
+    :param extra_query: conditions, e.g.
+        [{'tag': 'NumberOfSeriesRelatedInstances', 'operator': '>', 'value': 100}].
+        Operators: '>', '>=', '==', '<', '<=', '!='.
+    :type extra_query: list
 
-    :return:
-    :rtype:
+    :return: the filtered metadata (also modified in place)
+    :rtype: dict
     """
     studies = metadata['data']
 
@@ -275,21 +288,24 @@ def filter_by_extra_conditions(metadata, extra_query):
 
 def create_custom_report(metadata, fields=None, custom_fields=None):
     """
-    Create custom report for the metadata
+    Create a report from metadata: patient -> study -> series, tag values only
 
-    :param metadata: metadata/query result
+    :param metadata: metadata
     :type metadata: dict
     :param fields: fields for different query levels (patient, study or series)
     :type fields: dict
-    :param custom_fields: a list of custom fields which do not provided by the metadata directly might need to be calculated or queried separately.
+    :param custom_fields: currently unused. Intended for fields not provided by
+        the metadata directly, which would need to be calculated or queried
+        separately.
     :type custom_fields: list
 
     With the default fields, the tags the query asked for (QueryReturnTags
     and filter tags, recorded by get_metadata in metadata['requested_tags'])
     are added to the series fields unless the report already includes them.
 
-    :return:
-    :rtype:
+    :return: report, keyed by PatientID, then StudyInstanceUID, then
+        SeriesInstanceUID
+    :rtype: OrderedDict
     """
     # TODO. the fields in the report are customisable by providing/modifying the variable "fields"
     if fields is None:

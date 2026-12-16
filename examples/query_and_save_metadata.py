@@ -101,7 +101,7 @@ def main(argv=None):
     num_series = sum(len(study.get("series", [])) for study in studies)
     print(f"Found {len(studies)} studies, {num_series} series")
 
-    # Optional: filter the results further, e.g.
+    # Optional: extra conditions, applied after the query, e.g.
     # extra_query = [
     #     {'tag': 'NumberOfSeriesRelatedInstances', 'operator': '>', 'value': 100},
     # ]

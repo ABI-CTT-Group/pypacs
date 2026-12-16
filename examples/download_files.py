@@ -1,20 +1,22 @@
 """
-Retrieve DICOM series from a PACS (sender) and send them to a DICOM node (receiver).
+Retrieve a DICOM series from a PACS to a receiver (DICOM C-MOVE).
 
 Connection settings are read from a JSON config file; see
 ``resources/conf_template.json`` for a template. ``aet`` in the config is the
-receiver's AE title. Set the series to retrieve in QUERY_SETTINGS below.
+calling AE title, which is also the move destination: the PACS sends the
+series to the receiver listening under that AE title. Set the series to
+retrieve in QUERY_SETTINGS below.
 
 Usage:
     python examples/download_files.py path/to/config.json
 
-Before sending files:
-    1. Make sure both the sender and the receiver are running. To run a
+Before retrieving:
+    1. Make sure both the PACS and the receiver are running. To run a
        receiver on your own machine with DCMTK's storescp:
         a. Install DCMTK if needed:  sudo apt-get install -y dcmtk
         b. Create a folder for the received files and open a terminal in it.
-        c. Run:  storescp -v <port> -tos 3 -dhl -ss dcm -tn
-    2. Register the receiver (AE title, hostname/IP and port) in the sender
+        c. Run:  storescp -v <port> -aet <aet> -tos 3 -dhl -ss dcm -tn
+    2. Register the receiver (AE title, hostname/IP and port) in the
        PACS. In DCM4CHEE, for example: 'AE Management' tab → 'New AET', enter
        the AE title, hostname and port, click 'Echo' to check connectivity,
        then 'Create'.
